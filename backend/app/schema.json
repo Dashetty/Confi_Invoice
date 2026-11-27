@@ -1,0 +1,47 @@
+{
+  "vendor": {
+    "type": "text",
+    "instructions": "Merchant or vendor business name"
+  },
+  "date": {
+    "type": "date",
+    "instructions": "Invoice or receipt date, normalized to YYYY-MM-DD"
+  },
+  "subtotal": {
+    "type": "number",
+    "decimals": 2,
+    "instructions": "Pre-tax subtotal amount"
+  },
+  "tax": {
+    "type": "number",
+    "decimals": 2,
+    "instructions": "Total tax amount"
+  },
+  "total": {
+    "type": "number",
+    "decimals": 2,
+    "instructions": "Final grand total charged"
+  },
+  "line_item_descriptions": {
+    "type": "list",
+    "items": "text",
+    "instructions": "Descriptions of individual purchased items, in printed order"
+  },
+  "line_item_quantities": {
+    "type": "list",
+    "items": "number",
+    "instructions": "Quantities of the purchased items, in the same order as the descriptions"
+  },
+  "line_item_unit_prices": {
+    "type": "list",
+    "items": "number",
+    "decimals": 2,
+    "instructions": "Unit prices of the purchased items, in the same order as the descriptions"
+  },
+  "line_item_amounts": {
+    "type": "list",
+    "items": "number",
+    "decimals": 2,
+    "instructions": "Line amounts of the purchased items, in the same order as the descriptions"
+  }
+}

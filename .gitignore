@@ -1,0 +1,37 @@
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local uploads
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# Temporary planning files
+plan.md
+
+# Test databases
+*.db
+*.sqlite
+*.sqlite3
+test*.db
+test*.sqlite
+test*.sqlite3
