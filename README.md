@@ -87,4 +87,6 @@ Keep `EXTRACTOR_MODE=mock` in `backend/.env`. The mock extractor ignores receipt
 
 Examples: `receipt.png`, `low_conf_receipt.png`, `math_err.jpg`.
 
-To try real extraction later, set `EXTRACTOR_MODE=clairic` and optionally provide `HF_TOKEN` in `backend/.env` for a higher ZeroGPU quota.
+To try real extraction later, set `EXTRACTOR_MODE=clairic` and optionally provide `HF_TOKEN` in `backend/.env` for a higher ZeroGPU quota. The adapter uploads a downscaled copy of each image so Gradio's PNG re-encoding stays below Clairic's 4 MiB decoded-image limit. If the default Space reports `GPU task aborted` or `No GPU was available`, set `CLAIRIC_SPACE=hugging-apps/clairic-flash` in `backend/.env`.
+
+Free ZeroGPU quota only covers a few live receipts per day. `clairic-flash` is faster but can produce noisy line items (skipped rows, repeated descriptions, or trailing blanks); human review is expected to catch these. For unlimited local demos, keep `EXTRACTOR_MODE=mock`.

@@ -5,10 +5,27 @@ import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app import clairic_adapter
 from app.extractors import ExtractionError, get_extractor
 from app.schemas import ExtractedField, RawExtractionPayload
+
+
+@pytest.fixture(autouse=True)
+def clear_space_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAIRIC_SPACE", raising=False)
+
+
+@pytest.fixture
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(clairic_adapter, "UPLOAD_DIR", tmp_path)
+    return tmp_path
+
+
+def write_image(path: Path, size=(32, 32), color=(255, 255, 255)) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color).save(path, format="PNG")
 
 
 def scalar(value, confidence: float, p_null: float) -> dict:
@@ -86,7 +103,8 @@ class FakeClient:
         return ("<html/>", self.response)
 
 
-def test_maps_p_null_to_null_prob_and_calls_space_api():
+def test_maps_p_null_to_null_prob_and_calls_space_api(upload_dir: Path):
+    write_image(upload_dir / "receipt.png")
     client = FakeClient()
     extractor = clairic_adapter.ClairicExtractor(client=client)
 
@@ -102,9 +120,102 @@ def test_maps_p_null_to_null_prob_and_calls_space_api():
     assert client.calls[0]["reference_date"] == ""
     assert client.calls[0]["include_quantiles"] is False
     assert "line_item_descriptions" in client.calls[0]["fields_json"]
+    image = client.calls[0]["image"]
+    assert isinstance(image, dict)
+    assert Path(image["path"]).name.startswith("clairic-")
+    assert image["meta"]["_type"] == "gradio.FileData"
 
 
-def test_recombines_uneven_line_item_lists_safely():
+def test_uploads_prepared_file_instead_of_raw_path(upload_dir: Path):
+    source = upload_dir / "my low_conf.png"
+    write_image(source, size=(7, 5), color=(200, 30, 40))
+    captured: dict[str, object] = {}
+
+    class PathClient(FakeClient):
+        def predict(self, state, fields_json, image, reference_date, include_quantiles, *, api_name):
+            captured["image"] = image
+            with Image.open(image["path"]) as prepared:
+                captured["size"] = prepared.size
+                captured["pixel"] = prepared.convert("RGB").getpixel((0, 0))
+            return ("<html/>", clairic_response())
+
+    extractor = clairic_adapter.ClairicExtractor(client=PathClient())
+
+    asyncio.run(extractor.extract("/uploads/my low_conf.png"))
+
+    assert captured["size"] == (7, 5)
+    assert captured["pixel"] == (200, 30, 40)
+
+
+def test_downscales_oversized_noisy_image(upload_dir: Path):
+    noisy = Image.effect_noise((1200, 1600), 100).convert("RGB")
+    noisy.save(upload_dir / "noisy.png", format="PNG")
+    captured: dict[str, object] = {}
+
+    class MeasureClient(FakeClient):
+        def predict(self, state, fields_json, image, reference_date, include_quantiles, *, api_name):
+            path = Path(image["path"])
+            with Image.open(path) as prepared:
+                captured["size"] = prepared.size
+            captured["bytes"] = path.stat().st_size
+            return ("<html/>", clairic_response())
+
+    extractor = clairic_adapter.ClairicExtractor(client=MeasureClient())
+
+    asyncio.run(extractor.extract("/uploads/noisy.png"))
+
+    width, height = captured["size"]
+    assert max(width, height) <= clairic_adapter.MAX_IMAGE_SIDE
+    assert captured["bytes"] <= clairic_adapter.IMAGE_SAFE_BYTES
+
+
+def test_quota_error_fails_fast_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    upload_dir: Path,
+):
+    write_image(upload_dir / "receipt.png")
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(clairic_adapter.asyncio, "sleep", no_sleep)
+    client = FakeClient(
+        error=RuntimeError(
+            "You have exceeded your free ZeroGPU quota (42s requested vs. 31s left)."
+        )
+    )
+    extractor = clairic_adapter.ClairicExtractor(client=client)
+
+    with pytest.raises(ExtractionError, match="quota"):
+        asyncio.run(extractor.extract("/uploads/receipt.png"))
+
+    assert len(client.calls) == 1
+
+
+def test_filters_ghost_line_items_without_deduplicating_real_repeats(upload_dir: Path):
+    write_image(upload_dir / "receipt.png")
+    client = FakeClient(
+        clairic_response(
+            descriptions=["BULK LEMONS", "BULK LEMONS", "", None],
+            quantities=[2.0, 2.0, None, None],
+            unit_prices=[1.99, 1.99, 88.88, 88.88],
+            amounts=[3.98, 3.98, None, None],
+        )
+    )
+    extractor = clairic_adapter.ClairicExtractor(client=client)
+
+    result = asyncio.run(extractor.extract("/uploads/receipt.png"))
+
+    assert [item.description.value for item in result.line_items] == [
+        "BULK LEMONS",
+        "BULK LEMONS",
+    ]
+    assert [item.amount.value for item in result.line_items] == [3.98, 3.98]
+    assert [item.unit_price.value for item in result.line_items] == [1.99, 1.99]
+
+
+def test_recombines_uneven_line_item_lists_safely(upload_dir: Path):
+    write_image(upload_dir / "receipt.png")
     client = FakeClient(
         clairic_response(
             descriptions=["Beans", "Milk", "Bread"],
@@ -154,6 +265,22 @@ def test_hf_token_is_passed_to_client(monkeypatch: pytest.MonkeyPatch):
     assert calls == [{"src": "hugging-apps/clairic", "hf_token": "hf_secret"}]
 
 
+def test_space_id_is_configurable_via_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+    monkeypatch.setenv("CLAIRIC_SPACE", "hugging-apps/clairic-flash")
+    calls: list[dict] = []
+
+    class RecordingClient:
+        def __init__(self, src, **kwargs):
+            calls.append({"src": src, **kwargs})
+
+    monkeypatch.setattr(clairic_adapter, "Client", RecordingClient)
+
+    clairic_adapter.ClairicExtractor()
+
+    assert calls == [{"src": "hugging-apps/clairic-flash", "hf_token": "hf_secret"}]
+
+
 def test_client_falls_back_to_token_keyword(monkeypatch: pytest.MonkeyPatch):
     calls: list[dict] = []
 
@@ -176,7 +303,10 @@ def test_client_falls_back_to_token_keyword(monkeypatch: pytest.MonkeyPatch):
 
 def test_retries_and_succeeds_after_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
+    upload_dir: Path,
 ):
+    write_image(upload_dir / "receipt.png")
+
     async def no_sleep(_: float) -> None:
         return None
 
@@ -203,7 +333,10 @@ def test_retries_and_succeeds_after_transient_failure(
 
 def test_timeout_is_retried_then_raises_extraction_error(
     monkeypatch: pytest.MonkeyPatch,
+    upload_dir: Path,
 ):
+    write_image(upload_dir / "receipt.png")
+
     async def no_sleep(_: float) -> None:
         return None
 
@@ -240,17 +373,8 @@ def test_get_extractor_wires_clairic_mode(
     assert isinstance(extractor, clairic_adapter.ClairicExtractor)
 
 
-def test_resolves_public_upload_path_to_local_file(monkeypatch: pytest.MonkeyPatch):
-    captured: dict[str, str] = {}
+def test_missing_image_raises_extraction_error(upload_dir: Path):
+    extractor = clairic_adapter.ClairicExtractor(client=FakeClient())
 
-    class PathClient(FakeClient):
-        def predict(self, state, fields_json, image, reference_date, include_quantiles, *, api_name):
-            captured["image"] = image
-            return ("<html/>", clairic_response())
-
-    monkeypatch.setattr(clairic_adapter, "UPLOAD_DIR", Path("/tmp/custom-uploads"))
-    extractor = clairic_adapter.ClairicExtractor(client=PathClient())
-
-    asyncio.run(extractor.extract("/uploads/my low_conf.png"))
-
-    assert captured["image"] == str(Path("/tmp/custom-uploads/my low_conf.png"))
+    with pytest.raises(ExtractionError, match="Image not found"):
+        asyncio.run(extractor.extract("/uploads/missing.png"))

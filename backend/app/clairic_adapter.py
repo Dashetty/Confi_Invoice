@@ -5,10 +5,14 @@ import itertools
 import json
 import math
 import os
+import tempfile
+from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from gradio_client import Client
+from gradio_client import Client, handle_file
+from PIL import Image, ImageOps
 
 from app.extractors import BaseExtractor, ExtractionError
 from app.schemas import (
@@ -17,20 +21,86 @@ from app.schemas import (
     RawExtractionPayload,
 )
 
-CLIENT_REPO = "hugging-apps/clairic"
+DEFAULT_CLAIRIC_SPACE = "hugging-apps/clairic"
+CLIENT_REPO = DEFAULT_CLAIRIC_SPACE  # Backward-compatible alias.
 SCHEMA_PATH = Path(__file__).parent / "schema.json"
 INVOICE_FIELDS = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 INVOICE_FIELDS_JSON = json.dumps(INVOICE_FIELDS, ensure_ascii=False)
 RECEIPT_STATE = "Read the attached receipt."
 
-REQUEST_TIMEOUT = 45.0
+REQUEST_TIMEOUT = 90.0
 MAX_RETRIES = 2
 RETRY_BASE_DELAY = 1.0
 UPLOAD_DIR = Path(
     os.getenv("UPLOAD_DIR", Path(__file__).resolve().parent.parent / "uploads")
 )
 
+# Clairic rejects decoded images above 4 MiB. Gradio re-encodes uploads as PNG,
+# so we cap pixel count and keep a safety margin below that limit.
+MAX_IMAGE_SIDE = 1800
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+IMAGE_SAFE_BYTES = int(MAX_IMAGE_BYTES * 0.8)
+IMAGE_DOWNSCALE_FACTOR = 0.85
+MAX_IMAGE_PREP_ATTEMPTS = 12
+
 MISSING_ITEM = (None, 0.0, 1.0)
+
+
+def _get_space() -> str:
+    return os.getenv("CLAIRIC_SPACE", DEFAULT_CLAIRIC_SPACE).strip() or DEFAULT_CLAIRIC_SPACE
+
+
+def _is_quota_error(error: BaseException) -> bool:
+    message = str(error).lower()
+    return "zerogpu quota" in message or "exceeded your free" in message
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _png_bytes(image: Image.Image) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _resize_image(image: Image.Image, scale: float) -> Image.Image:
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+@contextmanager
+def _prepared_image(image_path: str) -> Iterator[str]:
+    source = Path(_resolve_image_path(image_path))
+    if not source.is_file():
+        raise ExtractionError(f"Image not found: {source}")
+
+    try:
+        with Image.open(source) as opened:
+            image = ImageOps.exif_transpose(opened).convert("RGB")
+    except Exception as error:
+        raise ExtractionError(f"Could not open image: {error}") from error
+
+    if max(image.size) > MAX_IMAGE_SIDE:
+        image = _resize_image(image, MAX_IMAGE_SIDE / max(image.size))
+
+    encoded = _png_bytes(image)
+    for _ in range(MAX_IMAGE_PREP_ATTEMPTS):
+        if len(encoded) <= IMAGE_SAFE_BYTES:
+            break
+        image = _resize_image(image, IMAGE_DOWNSCALE_FACTOR)
+        encoded = _png_bytes(image)
+    else:
+        raise ExtractionError("Image could not be reduced below Clairic's decoded byte limit")
+
+    with tempfile.NamedTemporaryFile(prefix="clairic-", suffix=".png", delete=False) as tmp:
+        tmp.write(encoded)
+        prepared = tmp.name
+    try:
+        yield prepared
+    finally:
+        Path(prepared).unlink(missing_ok=True)
 
 
 def _as_answer(value: Any) -> dict[str, Any]:
@@ -125,7 +195,7 @@ def _recombine_line_items(
     unit_prices = _map_list(answers.get("line_item_unit_prices"), numeric=True)
     amounts = _map_list(answers.get("line_item_amounts"), numeric=True)
 
-    return [
+    items = [
         ExtractedLineItem(
             description=ExtractedField(
                 value=description[0],
@@ -150,6 +220,16 @@ def _recombine_line_items(
         )
         for description, quantity, unit_price, amount in itertools.zip_longest(
             descriptions, quantities, unit_prices, amounts, fillvalue=MISSING_ITEM
+        )
+    ]
+
+    # clairic-flash can emit trailing rows where only a stale unit price survives.
+    # Keep repeated real items; only drop rows with no description and no amount.
+    return [
+        item
+        for item in items
+        if not (
+            _is_blank(item.description.value) and _is_blank(item.amount.value)
         )
     ]
 
@@ -187,28 +267,30 @@ class ClairicExtractor(BaseExtractor):
     @staticmethod
     def _create_client() -> Any:
         token = os.getenv("HF_TOKEN")
+        space = _get_space()
         try:
-            return Client(CLIENT_REPO, hf_token=token)
+            return Client(space, hf_token=token)
         except TypeError as error:
             if "hf_token" not in str(error):
-                raise ExtractionError("Could not create Clairic client") from error
+                raise ExtractionError(f"Could not create Clairic client for {space}") from error
         except Exception as error:
-            raise ExtractionError("Could not create Clairic client") from error
+            raise ExtractionError(f"Could not create Clairic client for {space}") from error
 
         try:
-            return Client(CLIENT_REPO, token=token)
+            return Client(space, token=token)
         except Exception as error:
-            raise ExtractionError("Could not create Clairic client") from error
+            raise ExtractionError(f"Could not create Clairic client for {space}") from error
 
     def _predict(self, image_path: str) -> Any:
-        return self.client.predict(
-            RECEIPT_STATE,
-            INVOICE_FIELDS_JSON,
-            _resolve_image_path(image_path),
-            "",
-            False,
-            api_name="/extract",
-        )
+        with _prepared_image(image_path) as prepared_path:
+            return self.client.predict(
+                RECEIPT_STATE,
+                INVOICE_FIELDS_JSON,
+                handle_file(prepared_path),
+                "",
+                False,
+                api_name="/extract",
+            )
 
     def _map_response(self, result: Any) -> RawExtractionPayload:
         answers = _unwrap_response(result)["answers"]
@@ -232,6 +314,8 @@ class ClairicExtractor(BaseExtractor):
                 return self._map_response(result)
             except Exception as error:
                 last_error = error
+                if _is_quota_error(error):
+                    raise ExtractionError(f"Clairic quota exhausted: {error}") from error
                 if attempt < MAX_RETRIES:
                     await asyncio.sleep(RETRY_BASE_DELAY * (2**attempt))
 
