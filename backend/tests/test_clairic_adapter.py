@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from gradio_client.exceptions import AppError
 from PIL import Image
 
 from app import clairic_adapter
@@ -180,7 +181,7 @@ def test_quota_error_fails_fast_without_retry(
 
     monkeypatch.setattr(clairic_adapter.asyncio, "sleep", no_sleep)
     client = FakeClient(
-        error=RuntimeError(
+        error=AppError(
             "You have exceeded your free ZeroGPU quota (42s requested vs. 31s left)."
         )
     )
