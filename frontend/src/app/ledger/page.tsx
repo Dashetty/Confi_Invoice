@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowUpRight, Pencil, ReceiptText, Search } from "lucide-react";
+import { ConfidenceMeter } from "@/components/ConfidenceMeter";
+import { ReceiptThumb } from "@/components/ReceiptThumb";
 import { StatusBadge } from "@/components/StatusBadge";
 import { api, type InvoiceResponse, type InvoiceStatus } from "@/lib/api";
 import {
-  formatConfidence,
   formatDate,
   formatMoney,
 } from "@/lib/format";
@@ -16,10 +18,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong";
 }
 
+function isInvoiceStatus(value: string | null): value is InvoiceStatus {
+  return value === "AUTO_APPROVED" || value === "APPROVED";
+}
+
 export default function LedgerPage() {
   const [invoices, setInvoices] = useState<InvoiceResponse[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | "ALL">("ALL");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -38,13 +45,36 @@ export default function LedgerPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const query = params.get("q");
+    const status = params.get("status");
+    if (query) setSearch(query);
+    if (isInvoiceStatus(status)) setStatusFilter(status);
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
+    const params = new URLSearchParams(window.location.search);
+    if (search.trim()) params.set("q", search.trim());
+    else params.delete("q");
+    if (statusFilter === "ALL") params.delete("status");
+    else params.set("status", statusFilter);
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}`,
+    );
+  }, [search, statusFilter, filtersReady]);
+
   const rows = useMemo(() => {
     const query = search.trim().toLowerCase();
     return invoices
       .filter((invoice) => LEDGER_STATUSES.has(invoice.status))
       .filter(
-        (invoice) =>
-          statusFilter === "ALL" || invoice.status === statusFilter,
+        (invoice) => statusFilter === "ALL" || invoice.status === statusFilter,
       )
       .filter((invoice) => {
         if (!query) return true;
@@ -68,108 +98,191 @@ export default function LedgerPage() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-wrap items-end justify-between gap-4">
+      <section className="flex flex-wrap items-end justify-between gap-5">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Ledger
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Auto-approved and human-approved invoices only.
-          </p>
+          <p className="eyebrow mb-2">Records</p>
+          <h1 className="page-title">Finalized ledger</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <StatusBadge status="AUTO_APPROVED" />
+            <StatusBadge status="APPROVED" />
+            <span className="sr-only">
+              Only auto-approved and human-approved invoices are listed.
+            </span>
+          </div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white px-5 py-3 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Total spend (filtered)
-          </p>
-          <p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">
-            {formatMoney(filteredSpend)}
-          </p>
+        <div className="summary-strip min-w-56">
+          <p className="kpi-label">Total spend (filtered)</p>
+          <p className="kpi-value">{formatMoney(filteredSpend)}</p>
         </div>
       </section>
 
       {error && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          {error}
+        <div className="alert alert--danger" role="alert">
+          <ReceiptText size={16} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
+          <span>Cannot load the ledger: {error}</span>
         </div>
       )}
 
-      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap gap-3 border-b border-slate-200 px-5 py-4">
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search vendor or status"
-            className="w-full max-w-sm rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900"
-          />
-          <select
-            value={statusFilter}
-            onChange={(event) =>
-              setStatusFilter(event.target.value as InvoiceStatus | "ALL")
-            }
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900"
-          >
-            <option value="ALL">All finalized</option>
-            <option value="AUTO_APPROVED">Auto-approved</option>
-            <option value="APPROVED">Approved</option>
-          </select>
+      <section className="app-panel overflow-hidden" aria-labelledby="ledger-heading">
+        <div className="app-panel-header flex-wrap">
+          <h2 id="ledger-heading" className="section-title">
+            Finalized invoices
+          </h2>
+          <span className="text-xs text-muted" role="status" aria-live="polite">
+            {rows.length} {rows.length === 1 ? "record" : "records"}
+          </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+        <div className="flex flex-wrap gap-3 border-b border-hairline px-4 py-4">
+          <div className="min-w-56 flex-1">
+            <label htmlFor="ledger-search" className="sr-only">
+              Search vendor or status
+            </label>
+            <div className="relative">
+              <Search
+                size={16}
+                strokeWidth={1.75}
+                absoluteStrokeWidth
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+                aria-hidden="true"
+              />
+              <input
+                id="ledger-search"
+                name="q"
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search vendor or status…"
+                autoComplete="off"
+                spellCheck={false}
+                className="field-input pl-9"
+              />
+            </div>
+          </div>
+          <div className="w-full sm:w-56">
+            <label htmlFor="ledger-status" className="sr-only">
+              Filter by status
+            </label>
+            <select
+              id="ledger-status"
+              name="status"
+              value={statusFilter}
+              onChange={(event) =>
+                setStatusFilter(event.target.value as InvoiceStatus | "ALL")
+              }
+              className="field-select"
+            >
+              <option value="ALL">All finalized</option>
+              <option value="AUTO_APPROVED">Auto-approved</option>
+              <option value="APPROVED">Approved</option>
+            </select>
+          </div>
+        </div>
+
+        {loading && (
+          <span className="sr-only" role="status" aria-live="polite">
+            Loading ledger
+          </span>
+        )}
+
+        <div className="data-shell">
+          <table className="data-table">
+            <thead>
               <tr>
-                <th className="px-5 py-3 font-medium">Vendor</th>
-                <th className="px-5 py-3 font-medium">Date</th>
-                <th className="px-5 py-3 font-medium">Total</th>
-                <th className="px-5 py-3 font-medium">Min confidence</th>
-                <th className="px-5 py-3 font-medium">Status</th>
-                <th className="px-5 py-3 font-medium">Edited</th>
-                <th className="px-5 py-3 font-medium">Action</th>
+                <th scope="col">Vendor</th>
+                <th scope="col" className="num col-optional">Date</th>
+                <th scope="col" className="num">Total</th>
+                <th scope="col" className="num col-optional">Min confidence</th>
+                <th scope="col">Status</th>
+                <th scope="col" className="col-optional">Edited</th>
+                <th scope="col">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody>
               {loading ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-slate-500">
-                    Loading ledger…
-                  </td>
-                </tr>
+                Array.from({ length: 5 }, (_, row) => (
+                  <tr key={`skeleton-${row}`}>
+                    <td>
+                      <span className="skeleton h-3 w-32" />
+                    </td>
+                    <td className="col-optional">
+                      <span className="skeleton h-3 w-16" />
+                    </td>
+                    <td>
+                      <span className="skeleton ml-auto h-3 w-14" />
+                    </td>
+                    <td className="col-optional">
+                      <span className="skeleton ml-auto h-3 w-12" />
+                    </td>
+                    <td>
+                      <span className="skeleton h-3 w-20" />
+                    </td>
+                    <td className="col-optional">
+                      <span className="skeleton h-3 w-8" />
+                    </td>
+                    <td>
+                      <span className="skeleton h-3 w-12" />
+                    </td>
+                  </tr>
+                ))
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-slate-500">
-                    No finalized invoices match these filters.
+                  <td colSpan={7} className="py-12 text-center">
+                    <div className="flex flex-col items-center gap-2">
+                      <ReceiptText size={22} strokeWidth={1.75} absoluteStrokeWidth className="text-muted" aria-hidden="true" />
+                      <span className="text-sm text-ink">No finalized invoices match these filters.</span>
+                    </div>
                   </td>
                 </tr>
               ) : (
                 rows.map((invoice) => (
-                  <tr key={invoice.id} className="hover:bg-slate-50/60">
-                    <td className="px-5 py-3 font-medium text-slate-900">
-                      {invoice.final_data?.vendor ??
-                        invoice.raw_extraction?.vendor.value ??
-                        "Unnamed vendor"}
+                  <tr key={invoice.id}>
+                    <td className="cell-strong">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ReceiptThumb invoice={invoice} />
+                        <span className="truncate">
+                          {invoice.final_data?.vendor ??
+                            invoice.raw_extraction?.vendor.value ??
+                            "Unnamed vendor"}
+                        </span>
+                      </span>
                     </td>
-                    <td className="px-5 py-3 tabular-nums text-slate-600">
-                      {formatDate(invoice.final_data?.date)}
+                    <td className="cell-number col-optional">{formatDate(invoice.final_data?.date)}</td>
+                    <td className="cell-number cell-strong">{formatMoney(invoice.final_data?.total)}</td>
+                    <td className="cell-number col-optional">
+                      <ConfidenceMeter
+                        confidence={invoice.min_confidence}
+                        label="Minimum confidence"
+                      />
                     </td>
-                    <td className="px-5 py-3 tabular-nums text-slate-900">
-                      {formatMoney(invoice.final_data?.total)}
-                    </td>
-                    <td className="px-5 py-3 tabular-nums text-slate-600">
-                      {formatConfidence(invoice.min_confidence)}
-                    </td>
-                    <td className="px-5 py-3">
+                    <td>
                       <StatusBadge status={invoice.status} />
                     </td>
-                    <td className="px-5 py-3 text-slate-600">
-                      {invoice.was_edited ? "Yes" : "No"}
+                    <td className="col-optional">
+                      {invoice.was_edited ? (
+                        <span className="inline-flex items-center text-ink">
+                          <Pencil
+                            size={13}
+                            strokeWidth={2}
+                            absoluteStrokeWidth
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">Edited</span>
+                        </span>
+                      ) : (
+                        <span className="text-muted">
+                          <span aria-hidden="true">—</span>
+                          <span className="sr-only">Not edited</span>
+                        </span>
+                      )}
                     </td>
-                    <td className="px-5 py-3">
+                    <td>
                       <Link
                         href={`/review/${invoice.id}`}
-                        className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-900"
+                        className="btn-quiet -ml-2 hover:text-oxblood"
                       >
                         View
+                        <ArrowUpRight size={14} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
                       </Link>
                     </td>
                   </tr>

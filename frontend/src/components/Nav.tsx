@@ -2,43 +2,46 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { LayoutDashboard, ReceiptText } from "lucide-react";
 
 const links = [
-  { href: "/", label: "Dashboard" },
-  { href: "/ledger", label: "Ledger" },
+  { href: "/", label: "Dashboard", Icon: LayoutDashboard },
+  { href: "/ledger", label: "Ledger", Icon: ReceiptText },
 ];
 
 export function Nav() {
   const pathname = usePathname();
 
   return (
-    <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-        <Link href="/" className="flex items-center gap-3">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-900 text-sm font-semibold text-white">
-            CR
-          </span>
-          <span className="text-sm font-semibold tracking-tight text-slate-900">
-            Confidence Routed Invoices
+    <header className="sticky top-0 z-40 border-b border-hairline bg-subtle">
+      <div className="mx-auto flex h-14 w-full min-w-0 items-center justify-between gap-4 px-4 sm:px-6 lg:max-w-[1240px]">
+        <Link href="/" className="btn-quiet brand-link -ml-2 min-w-0" aria-label="Confi_Invoice home">
+          <img
+            src="/icon.svg"
+            alt=""
+            width={32}
+            height={32}
+            aria-hidden="true"
+            className="h-8 w-8 shrink-0"
+          />
+          <span className="truncate text-sm font-semibold text-ink sm:text-base">
+            Confi_Invoice
           </span>
         </Link>
-        <nav className="flex items-center gap-1">
-          {links.map((link) => {
+
+        <nav aria-label="Primary" className="flex shrink-0 items-stretch gap-6 self-stretch">
+          {links.map(({ href, label, Icon }) => {
             const active =
-              link.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(link.href);
+              href === "/" ? pathname === "/" : pathname.startsWith(href);
             return (
               <Link
-                key={link.href}
-                href={link.href}
-                className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`}
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={`nav-link ${active ? "nav-link--active" : ""}`}
               >
-                {link.label}
+                <Icon size={15} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
+                <span className="hidden sm:inline">{label}</span>
               </Link>
             );
           })}
